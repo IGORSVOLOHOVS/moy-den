@@ -114,6 +114,12 @@
   .status.err { color: var(--bad); }
   .setup { padding: 1.5rem 1rem; color: var(--dim); }
   .setup code { color: var(--text); word-break: break-all; }
+  .demo { margin-top:.5rem; padding:.4rem .6rem; border-radius:.5rem;
+      background:rgba(74,125,255,.15); color:var(--done); font-size:.82rem; }
+  .saved { margin: 1.2rem 0 0; padding: .8rem; border: 1px solid var(--line);
+      border-radius: .6rem; background: var(--card); }
+  .saved pre { white-space: pre-wrap; word-break: break-word; font-size: .75rem; color: var(--dim); }
+  .saved a { color: var(--done); }
   /* --- ползунок часов --- */
   .slider { padding: .2rem 0 .1rem; }
   .sliderhead { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:.5rem; }
@@ -164,9 +170,11 @@
     <button id="today" type="button">сегодня</button>
   </div>
   <div class="pastwarn" id="pastwarn" hidden>Заполняешь прошедший день</div>
+  <div class="demo" id="demobar" hidden>Демо-режим: вымышленные вопросы, без входа в Google, ответы остаются в этом браузере</div>
 </header>
 
 <main id="app"></main>
+<div class="saved" id="saved" hidden></div>
 
 <div class="bar">
   <button class="send" id="send" disabled>Отправить</button>
@@ -184,6 +192,14 @@ const LS_KEY       = "moyden.key";
 const QUESTIONS_FILE = "questions.enc";
 const FOLDER_NAME  = "Мой день — записи";
 const SCOPE        = "https://www.googleapis.com/auth/drive.file";
+
+// Демо-режим: адрес ...#demo. Вопросы - открытый вымышленный demo-questions.json
+// вместо questions.enc, ключ не нужен, входа в Google нет, ответ не уходит в
+// Drive, а кладётся в localStorage и показывается на странице с кнопкой
+// «скачать». Свои ключи localStorage, чтобы демо не трогало настоящие данные.
+const DEMO = location.hash.slice(1).split("&").includes("demo");
+const DEMO_FILE = "demo-questions.json";
+const LS_DEMO   = "moyden.demo.";
 
 let CONFIG = null;      // app-config.json: { clientId }
 let QUESTIONS = null;   // { version, sections:[{key,title,done,enjoyed,negative,items:[{id,text}]}] }
@@ -498,11 +514,11 @@ function paint() {
 
 // --- черновик -------------------------------------------------------------
 function saveDraft() {
-  try { localStorage.setItem(LS_DRAFT + targetDay(), JSON.stringify(STATE)); } catch (e) {}
+  try { localStorage.setItem((DEMO ? LS_DEMO + "draft." : LS_DRAFT) + targetDay(), JSON.stringify(STATE)); } catch (e) {}
 }
 function loadDraft() {
   try {
-    const raw = localStorage.getItem(LS_DRAFT + targetDay());
+    const raw = localStorage.getItem((DEMO ? LS_DEMO + "draft." : LS_DRAFT) + targetDay());
     // Черновик мог лечь до появления ползунка: без этого объект
     // приходит без values, и первое же обращение падает.
     if (raw) STATE = Object.assign(STATE, JSON.parse(raw));
@@ -566,11 +582,7 @@ async function ensureFolder() {
   return id;
 }
 
-async function upload() {
-  const day = targetDay();
-  const folderId = await ensureFolder();
-  const name = day + ".json";
-
+function buildPayload(day) {
   // Момент отправки пишется дважды и намеренно. submitted_at — UTC, по нему
   // решается, какая отправка за сутки позже. submitted_local — те же часы,
   // которые в этот момент показывали часы на стене, плюс сдвиг пояса.
@@ -598,6 +610,14 @@ async function upload() {
     // превратил бы пустоту в число.
     values: STATE.values || {},
   };
+  return payload;
+}
+
+async function upload() {
+  const day = targetDay();
+  const folderId = await ensureFolder();
+  const name = day + ".json";
+  const payload = buildPayload(day);
 
   const q = encodeURIComponent("name='" + name + "' and '" + folderId + "' in parents and trashed=false");
   const exist = await drive("drive/v3/files?q=" + q + "&fields=files(id)");
@@ -620,14 +640,34 @@ async function upload() {
   return { name, replaced: !!id };
 }
 
+// Демо: тот же файл, что ушёл бы в Drive, но в localStorage и на экран.
+function saveDemo() {
+  const day = targetDay();
+  const name = day + ".json";
+  const text = JSON.stringify(buildPayload(day), null, 2);
+  const replaced = localStorage.getItem(LS_DEMO + "saved." + day) !== null;
+  try { localStorage.setItem(LS_DEMO + "saved." + day, text); } catch (e) {}
+  const box = document.getElementById("saved");
+  box.innerHTML = "<b>Сохранено: " + esc(name) + "</b> "
+    + '<a id="download" download="' + esc(name) + '" href="data:application/json;charset=utf-8,'
+    + encodeURIComponent(text) + '">скачать</a><pre>' + esc(text) + "</pre>";
+  box.hidden = false;
+  return { name, replaced };
+}
+
 document.getElementById("send").addEventListener("click", async () => {
   const btn = document.getElementById("send");
   btn.disabled = true;
   try {
-    say("вход в Google…");
-    await getToken();
-    say("отправляю…");
-    const r = await upload();
+    let r;
+    if (DEMO) {
+      r = saveDemo();
+    } else {
+      say("вход в Google…");
+      await getToken();
+      say("отправляю…");
+      r = await upload();
+    }
     say((r.replaced ? "перезаписано: " : "сохранено: ") + r.name, "ok");
   } catch (e) {
     // Ошибку показываем как есть: молчаливый провал отправки выглядит ровно
@@ -640,6 +680,20 @@ document.getElementById("send").addEventListener("click", async () => {
 
 // --- старт ----------------------------------------------------------------
 (async function init() {
+  if (DEMO) {
+    document.getElementById("demobar").hidden = false;
+    document.getElementById("send").textContent = "Сохранить";
+    try {
+      const r = await fetch(DEMO_FILE, { cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      QUESTIONS = await r.json();
+    } catch (e) { say("не загрузил " + DEMO_FILE + ": " + e.message, "err"); }
+    loadDraft();
+    setupDayPicker();
+    render();
+    return;
+  }
+
   try {
     const r = await fetch("app-config.json", { cache: "no-store" });
     if (r.ok) CONFIG = await r.json();
