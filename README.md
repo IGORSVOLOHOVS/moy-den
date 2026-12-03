@@ -16,6 +16,7 @@ offered to anyone else.
   reads the file again at every opening, so a new version of the questionnaire
   arrives by itself. The older route, the whole list in the link's fragment as
   `#q=...`, still works.
+- `demo-questions.json` is a made-up questionnaire used only by demo mode.
 - `app-config.json` holds the OAuth web client ID, which is not a secret: it is
   visible in the address bar at sign-in.
 
@@ -28,6 +29,18 @@ makes. Sending the same day again overwrites that day's file.
 serves the page from the GitHub copy of this repository at
 <https://igorsvolohovs.github.io/moy-den/>. Nothing pushes from this Gitea copy
 to GitHub, so a change made here does not reach that address by itself.
+
+## Try it without keys / hardware
+
+```
+python -m http.server 8000
+```
+
+Open <http://localhost:8000/#demo>. Demo mode reads the open, made-up
+`demo-questions.json` instead of `questions.enc`, needs no key and no Google
+sign-in, and on "Сохранить" keeps the day's `YYYY-MM-DD.json` in the browser's
+localStorage and shows it on the page with a download link. Without `#demo` the
+page behaves exactly as before.
 
 ## Working on it
 
